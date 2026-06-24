@@ -1,0 +1,35 @@
+# Benchmark reading from disk into a Linux DMA-BUF heap using RWF_DONTCACHE.
+#
+# This uses buffered I/O (to bypass get_user_pages restrictions on DMA-BUFs)
+# but passes the RWF_DONTCACHE flag to the kernel via io_uring to avoid
+# page cache pollution, achieving near-direct-I/O-like cache behavior.
+#
+# Note: This requires access to /dev/dma_heap/system. You may need to run
+# fio with root privileges (e.g., sudo) or adjust permissions of the heap device:
+#   sudo chmod 666 /dev/dma_heap/system
+#
+# To run:
+#   sudo ./fio examples/dma-buf-read-uncached.fio
+
+[global]
+filename=fio-dma-buf-temp-file
+size=256M
+unlink=1
+rw=randread
+bs=4k
+direct=0
+ioengine=io_uring
+iodepth=32
+runtime=10s
+time_based=1
+thread=1
+
+# Use RWF_DONTCACHE for buffered reads (tells the kernel to reclaim page cache)
+uncached=1
+
+# Use Linux DMA-BUF heap as the I/O buffer backing.
+# Defaults to /dev/dma_heap/system if no path is appended.
+mem=dmabuf
+
+[dma-buf-read-uncached-job]
+# This job will perform uncached buffered reads from the file into the DMA-BUF.
