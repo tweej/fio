@@ -30,6 +30,7 @@ enum fio_memtype {
 	MEM_MMAPSHARED, /* use mmap with shared flag */
 	MEM_CUDA_MALLOC,/* use GPU memory */
 	MEM_DMABUF,	/* use Linux DMA-BUF heap */
+	MEM_UDMABUF,	/* use Linux udmabuf */
 };
 
 /*

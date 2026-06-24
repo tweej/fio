@@ -747,7 +747,8 @@ static int str_mem_cb(void *data, const char *mem)
 	struct thread_data *td = cb_data_to_td(data);
 
 	if (td->o.mem_type == MEM_MMAPHUGE || td->o.mem_type == MEM_MMAP ||
-	    td->o.mem_type == MEM_MMAPSHARED || td->o.mem_type == MEM_DMABUF)
+	    td->o.mem_type == MEM_MMAPSHARED || td->o.mem_type == MEM_DMABUF ||
+	    td->o.mem_type == MEM_UDMABUF)
 		td->o.mmapfile = get_opt_postfix(mem);
 
 	return 0;
@@ -3268,6 +3269,12 @@ struct fio_option fio_options[FIO_MAX_OPTS] = {
 			  { .ival = "dmabuf",
 			    .oval = MEM_DMABUF,
 			    .help = "Allocate from a Linux DMA-BUF heap",
+			  },
+#endif
+#ifdef CONFIG_LINUX_UDMABUF
+			  { .ival = "udmabuf",
+			    .oval = MEM_UDMABUF,
+			    .help = "Allocate from a Linux udmabuf device",
 			  },
 #endif
 		  },

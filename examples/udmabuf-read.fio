@@ -1,0 +1,30 @@
+# Benchmark reading from disk into a Linux udmabuf using buffered I/O.
+#
+# This uses buffered I/O (direct=0).
+#
+# Note: This requires access to /dev/udmabuf. You may need to run
+# fio with root privileges (e.g., sudo) or adjust permissions of the device:
+#   sudo chmod 666 /dev/udmabuf
+#
+# To run:
+#   sudo ./fio examples/udmabuf-read.fio
+
+[global]
+filename=fio-udmabuf-temp-file
+size=256M
+unlink=1
+rw=randread
+bs=4k
+direct=0
+ioengine=io_uring
+iodepth=32
+runtime=10s
+time_based=1
+thread=1
+
+# Use Linux udmabuf as the I/O buffer backing.
+# Defaults to /dev/udmabuf if no path is appended.
+mem=udmabuf
+
+[udmabuf-read-job]
+# This job will perform buffered reads from the file into the udmabuf.

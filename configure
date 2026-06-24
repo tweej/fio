@@ -3120,6 +3120,26 @@ EOF
 fi
 print_config "Linux DMA-BUF heaps" "$linux_dma_heap"
 
+##########################################################################
+# check for linux udmabuf
+linux_udmabuf="no"
+if test "$targetos" = "Linux" ; then
+cat > $TMPC << EOF
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
+int main(int argc, char **argv)
+{
+  struct udmabuf_create create;
+  return 0;
+}
+EOF
+  if compile_prog "" "" "linux_udmabuf"; then
+    linux_udmabuf="yes"
+  fi
+fi
+print_config "Linux udmabuf" "$linux_udmabuf"
+
+
 #############################################################################
 
 if test "$wordsize" = "64" ; then
@@ -3139,6 +3159,9 @@ if test "$targetos" = "Linux" ; then
 fi
 if test "$linux_dma_heap" = "yes" ; then
   output_sym "CONFIG_LINUX_DMA_HEAP"
+fi
+if test "$linux_udmabuf" = "yes" ; then
+  output_sym "CONFIG_LINUX_UDMABUF"
 fi
 if test "$zlib" = "yes" ; then
   output_sym "CONFIG_ZLIB"

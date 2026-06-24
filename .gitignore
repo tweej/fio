@@ -33,3 +33,4 @@ doc/output
 /t/fuzz/fuzz_parseini
 tsc-rate
 /fio-dma-buf-temp-file
+/fio-udmabuf-temp-file

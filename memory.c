@@ -300,6 +300,7 @@ static int alloc_mem_dmabuf(struct thread_data *td, size_t total_mem)
 	struct dma_heap_allocation_data data;
 	int ret;
 
+	total_mem = (total_mem + page_mask) & ~page_mask;
 	td->mmapfd = -1;
 
 	heap_fd = open(heap_path, O_RDONLY | O_CLOEXEC);
@@ -340,10 +341,169 @@ static int alloc_mem_dmabuf(struct thread_data *td, size_t total_mem)
 	return 0;
 }
 
-static void free_mem_dmabuf(struct thread_data *td)
+static void free_mem_dmabuf(struct thread_data *td, size_t total_mem)
 {
+	total_mem = (total_mem + page_mask) & ~page_mask;
 	dprint(FD_MEM, "dmabuf munmap %p\n", td->orig_buffer);
-	munmap(td->orig_buffer, td->orig_buffer_size);
+	munmap(td->orig_buffer, total_mem);
+	if (td->mmapfd != -1) {
+		close(td->mmapfd);
+		td->mmapfd = -1;
+	}
+	if (td->o.mmapfile) {
+		free(td->o.mmapfile);
+		td->o.mmapfile = NULL;
+	}
+}
+#endif
+
+#ifdef CONFIG_LINUX_UDMABUF
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
+
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SHRINK
+#define F_SEAL_SHRINK 0x0002
+#endif
+
+#include <sys/syscall.h>
+#ifndef __NR_memfd_create
+#if defined(__x86_64__)
+#define __NR_memfd_create 319
+#elif defined(__i386__)
+#define __NR_memfd_create 356
+#elif defined(__aarch64__)
+#define __NR_memfd_create 279
+#elif defined(__arm__)
+#define __NR_memfd_create 385
+#endif
+#endif
+
+static inline int fio_memfd_create(const char *name, unsigned int flags)
+{
+#ifdef SYS_memfd_create
+	return syscall(SYS_memfd_create, name, flags);
+#elif defined(__NR_memfd_create)
+	return syscall(__NR_memfd_create, name, flags);
+#else
+	errno = ENOSYS;
+	return -1;
+#endif
+}
+
+static int alloc_mem_udmabuf(struct thread_data *td, size_t total_mem)
+{
+	const char *udmabuf_path = td->o.mmapfile ? td->o.mmapfile : "/dev/udmabuf";
+	int udmabuf_dev_fd;
+	int memfd;
+	struct udmabuf_create create;
+	int ret;
+
+	int udmabuf_fd;
+
+	total_mem = (total_mem + page_mask) & ~page_mask;
+	td->mmapfd = -1;
+
+	udmabuf_dev_fd = open(udmabuf_path, O_RDONLY | O_CLOEXEC);
+	if (udmabuf_dev_fd < 0) {
+		td_verror(td, errno, "open udmabuf device");
+		log_err("fio: failed to open udmabuf device %s: %s\n", udmabuf_path, strerror(errno));
+		return 1;
+	}
+
+	memfd = fio_memfd_create("fio-udmabuf", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+	if (memfd < 0) {
+		td_verror(td, errno, "memfd_create");
+		log_err("fio: memfd_create failed: %s\n", strerror(errno));
+		close(udmabuf_dev_fd);
+		return 1;
+	}
+
+	if (ftruncate(memfd, total_mem) < 0) {
+		td_verror(td, errno, "ftruncate memfd");
+		log_err("fio: ftruncate memfd failed: %s\n", strerror(errno));
+		close(memfd);
+		close(udmabuf_dev_fd);
+		return 1;
+	}
+
+	ret = posix_fallocate(memfd, 0, total_mem);
+	if (ret != 0) {
+		td_verror(td, ret, "posix_fallocate memfd");
+		log_err("fio: posix_fallocate memfd failed: %s\n", strerror(ret));
+		close(memfd);
+		close(udmabuf_dev_fd);
+		return 1;
+	}
+
+	if (fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK) < 0) {
+		td_verror(td, errno, "fcntl seal memfd");
+		log_err("fio: sealing memfd failed: %s\n", strerror(errno));
+		close(memfd);
+		close(udmabuf_dev_fd);
+		return 1;
+	}
+
+	memset(&create, 0, sizeof(create));
+	create.memfd = memfd;
+	create.flags = UDMABUF_FLAGS_CLOEXEC;
+	create.offset = 0;
+	create.size = total_mem;
+
+	udmabuf_fd = ioctl(udmabuf_dev_fd, UDMABUF_CREATE, &create);
+	close(udmabuf_dev_fd);
+
+	if (udmabuf_fd < 0) {
+		td_verror(td, errno, "ioctl udmabuf create");
+		log_err("fio: udmabuf creation failed via %s: %s\n", udmabuf_path, strerror(errno));
+		close(memfd);
+		return 1;
+	}
+
+	/*
+	 * Map the backing memfd directly instead of the udmabuf fd.
+	 * This gives us a standard shmem VMA (no VM_PFNMAP/VM_IO flags)
+	 * which supports page pinning (GUP) and Direct I/O perfectly.
+	 */
+	td->orig_buffer = mmap(NULL, total_mem, PROT_READ | PROT_WRITE, MAP_SHARED,
+				memfd, 0);
+	close(memfd);
+
+	dprint(FD_MEM, "udmabuf mmap %llu/%d %p\n", (unsigned long long) total_mem,
+						udmabuf_fd, td->orig_buffer);
+	if (td->orig_buffer == MAP_FAILED) {
+		td_verror(td, errno, "memfd mmap");
+		td->orig_buffer = NULL;
+		close(udmabuf_fd);
+		return 1;
+	}
+
+	/* Store the udmabuf fd so it stays open during the run and gets cleaned up later */
+	td->mmapfd = udmabuf_fd;
+
+	/*
+	 * Pre-fault the pages by writing to them.
+	 */
+	memset(td->orig_buffer, 0, total_mem);
+
+
+
+	return 0;
+}
+
+static void free_mem_udmabuf(struct thread_data *td, size_t total_mem)
+{
+	total_mem = (total_mem + page_mask) & ~page_mask;
+	dprint(FD_MEM, "udmabuf munmap %p\n", td->orig_buffer);
+	munmap(td->orig_buffer, total_mem);
 	if (td->mmapfd != -1) {
 		close(td->mmapfd);
 		td->mmapfd = -1;
@@ -402,6 +562,10 @@ int allocate_io_mem(struct thread_data *td)
 	else if (td->o.mem_type == MEM_DMABUF)
 		ret = alloc_mem_dmabuf(td, total_mem);
 #endif
+#ifdef CONFIG_LINUX_UDMABUF
+	else if (td->o.mem_type == MEM_UDMABUF)
+		ret = alloc_mem_udmabuf(td, total_mem);
+#endif
 	else {
 		log_err("fio: bad mem type: %d\n", td->o.mem_type);
 		ret = 1;
@@ -435,7 +599,11 @@ void free_io_mem(struct thread_data *td)
 		free_mem_cudamalloc(td);
 #ifdef CONFIG_LINUX_DMA_HEAP
 	else if (td->o.mem_type == MEM_DMABUF)
-		free_mem_dmabuf(td);
+		free_mem_dmabuf(td, total_mem);
+#endif
+#ifdef CONFIG_LINUX_UDMABUF
+	else if (td->o.mem_type == MEM_UDMABUF)
+		free_mem_udmabuf(td, total_mem);
 #endif
 	else
 		log_err("Bad memory type %u\n", td->o.mem_type);
