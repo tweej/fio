@@ -29,6 +29,7 @@ enum fio_memtype {
 	MEM_MMAPHUGE,	/* memory mapped huge file */
 	MEM_MMAPSHARED, /* use mmap with shared flag */
 	MEM_CUDA_MALLOC,/* use GPU memory */
+	MEM_DMABUF,	/* use Linux DMA-BUF heap */
 };
 
 /*

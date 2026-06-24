@@ -289,6 +289,72 @@ static void free_mem_cudamalloc(struct thread_data *td)
 #endif
 }
 
+#ifdef CONFIG_LINUX_DMA_HEAP
+#include <linux/dma-heap.h>
+#include <sys/ioctl.h>
+
+static int alloc_mem_dmabuf(struct thread_data *td, size_t total_mem)
+{
+	const char *heap_path = td->o.mmapfile ? td->o.mmapfile : "/dev/dma_heap/system";
+	int heap_fd;
+	struct dma_heap_allocation_data data;
+	int ret;
+
+	td->mmapfd = -1;
+
+	heap_fd = open(heap_path, O_RDONLY | O_CLOEXEC);
+	if (heap_fd < 0) {
+		td_verror(td, errno, "open dma-buf heap");
+		log_err("fio: failed to open dma-buf heap %s: %s\n", heap_path, strerror(errno));
+		return 1;
+	}
+
+	memset(&data, 0, sizeof(data));
+	data.len = total_mem;
+	data.fd_flags = O_RDWR | O_CLOEXEC;
+	data.heap_flags = 0;
+
+	ret = ioctl(heap_fd, DMA_HEAP_IOCTL_ALLOC, &data);
+	close(heap_fd);
+
+	if (ret < 0) {
+		td_verror(td, errno, "ioctl dma-buf alloc");
+		log_err("fio: dma-buf allocation failed from %s: %s\n", heap_path, strerror(errno));
+		return 1;
+	}
+
+	td->mmapfd = data.fd;
+
+	td->orig_buffer = mmap(NULL, total_mem, PROT_READ | PROT_WRITE, MAP_SHARED,
+				td->mmapfd, 0);
+	dprint(FD_MEM, "dmabuf mmap %llu/%d %p\n", (unsigned long long) total_mem,
+						td->mmapfd, td->orig_buffer);
+	if (td->orig_buffer == MAP_FAILED) {
+		td_verror(td, errno, "dma-buf mmap");
+		td->orig_buffer = NULL;
+		close(td->mmapfd);
+		td->mmapfd = -1;
+		return 1;
+	}
+
+	return 0;
+}
+
+static void free_mem_dmabuf(struct thread_data *td)
+{
+	dprint(FD_MEM, "dmabuf munmap %p\n", td->orig_buffer);
+	munmap(td->orig_buffer, td->orig_buffer_size);
+	if (td->mmapfd != -1) {
+		close(td->mmapfd);
+		td->mmapfd = -1;
+	}
+	if (td->o.mmapfile) {
+		free(td->o.mmapfile);
+		td->o.mmapfile = NULL;
+	}
+}
+#endif
+
 /*
  * Set up the buffer area we need for io.
  */
@@ -332,6 +398,10 @@ int allocate_io_mem(struct thread_data *td)
 		ret = alloc_mem_mmap(td, total_mem);
 	else if (td->o.mem_type == MEM_CUDA_MALLOC)
 		ret = alloc_mem_cudamalloc(td, total_mem);
+#ifdef CONFIG_LINUX_DMA_HEAP
+	else if (td->o.mem_type == MEM_DMABUF)
+		ret = alloc_mem_dmabuf(td, total_mem);
+#endif
 	else {
 		log_err("fio: bad mem type: %d\n", td->o.mem_type);
 		ret = 1;
@@ -363,6 +433,10 @@ void free_io_mem(struct thread_data *td)
 		free_mem_mmap(td, total_mem);
 	else if (td->o.mem_type == MEM_CUDA_MALLOC)
 		free_mem_cudamalloc(td);
+#ifdef CONFIG_LINUX_DMA_HEAP
+	else if (td->o.mem_type == MEM_DMABUF)
+		free_mem_dmabuf(td);
+#endif
 	else
 		log_err("Bad memory type %u\n", td->o.mem_type);
 

@@ -3101,6 +3101,25 @@ EOF
 fi
 print_config "timerfd_create" "$timerfd_create"
 
+##########################################################################
+# check for linux dma-buf heaps
+linux_dma_heap="no"
+if test "$targetos" = "Linux" ; then
+cat > $TMPC << EOF
+#include <linux/dma-heap.h>
+#include <sys/ioctl.h>
+int main(int argc, char **argv)
+{
+  struct dma_heap_allocation_data data;
+  return 0;
+}
+EOF
+  if compile_prog "" "" "linux_dma_heap"; then
+    linux_dma_heap="yes"
+  fi
+fi
+print_config "Linux DMA-BUF heaps" "$linux_dma_heap"
+
 #############################################################################
 
 if test "$wordsize" = "64" ; then
@@ -3117,6 +3136,9 @@ else
 fi
 if test "$targetos" = "Linux" ; then
   output_sym "CONFIG_LINUX"
+fi
+if test "$linux_dma_heap" = "yes" ; then
+  output_sym "CONFIG_LINUX_DMA_HEAP"
 fi
 if test "$zlib" = "yes" ; then
   output_sym "CONFIG_ZLIB"
